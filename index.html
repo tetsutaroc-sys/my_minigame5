@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Wire Swing Action</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body { background: #111827; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #ui {
+    position: fixed; top: 20px; left: 20px; color: #fff; pointer-events: none;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+  }
+  #score { font-size: 32px; font-weight: 800; }
+  #best { font-size: 14px; color: #9ca3af; }
+  #msg {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; color: #fff;
+    background: rgba(17, 24, 39, 0.7); text-align: center; padding: 20px;
+  }
+  #msg h1 { font-size: 36px; margin-bottom: 12px; letter-spacing: 1px; }
+  #msg p { font-size: 16px; color: #d1d5db; margin-bottom: 24px; line-height: 1.6; }
+  #msg button {
+    padding: 14px 36px; font-size: 18px; font-weight: bold; color: #111827;
+    background: #38bdf8; border: none; border-radius: 999px; cursor: pointer;
+    box-shadow: 0 4px 14px rgba(56, 189, 248, 0.4);
+  }
+  #msg button:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="score">0 m</div>
+  <div id="best">BEST: 0 m</div>
+</div>
+<div id="msg">
+  <h1>WIRE SWING</h1>
+  <p>画面を<strong>長押し</strong>でワイヤー発射<br><strong>離す</strong>とジャンプ！<br>落ちないように遠くまで飛ぼう</p>
+  <button id="startBtn">START</button>
+</div>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const msgEl = document.getElementById('msg');
+const startBtn = document.getElementById('startBtn');
+
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ゲーム状態
+let state = 'title'; // title, play, gameover
+let bestScore = Number(localStorage.getItem('wire_best') || 0);
+bestEl.textContent = `BEST: ${bestScore} m`;
+
+// 物理パラメータ
+const GRAVITY = 0.42;
+const SWING_ACCEL = 0.00085; // 振り子中の接線加速
+const AIR_DRAG = 0.996;
+const MAX_WIRE_DIST = 340;
+
+let player, anchors, particles, cameraX, startX, isHolding, activeAnchor, ropeLength;
+
+function initGame() {
+  startX = 120;
+  player = {
+    x: startX,
+    y: H * 0.45,
+    vx: 6.5,
+    vy: -4,
+    r: 12,
+    trail: []
+  };
+  cameraX = 0;
+  isHolding = false;
+  activeAnchor = null;
+  particles = [];
+  anchors = [];
+
+  // 初期アンカー配置
+  let ax = 260;
+  for (let i = 0; i < 15; i++) {
+    anchors.push({
+      x: ax,
+      y: H * (0.15 + Math.random() * 0.25),
+      r: 8
+    });
+    ax += 190 + Math.random() * 110;
+  }
+}
+
+function generateAnchors() {
+  const last = anchors[anchors.length - 1];
+  while (last && anchors[anchors.length - 1].x < cameraX + W + 400) {
+    const prev = anchors[anchors.length - 1];
+    anchors.push({
+      x: prev.x + 190 + Math.random() * 120,
+      y: H * (0.14 + Math.random() * 0.28),
+      r: 8
+    });
+  }
+  // 画面外の古いアンカーを削除
+  if (anchors.length > 0 && anchors[0].x < cameraX - 200) {
+    anchors.shift();
+  }
+}
+
+function findBestAnchor() {
+  let best = null;
+  let minScore = Infinity;
+  for (const a of anchors) {
+    const dx = a.x - player.x;
+    const dy = a.y - player.y;
+    const dist = Math.hypot(dx, dy);
+    // プレイヤーより少し前方〜真上付近で、射程内のアンカーを優先
+    if (dx > -40 && dist <= MAX_WIRE_DIST) {
+      const score = dist - dx * 0.4;
+      if (score < minScore) {
+        minScore = score;
+        best = a;
+      }
+    }
+  }
+  return best;
+}
+
+function spawnParticles(x, y, color, count = 10) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      color
+    });
+  }
+}
+
+// 入力処理
+function onDown(e) {
+  if (state !== 'play') return;
+  if (e.target === startBtn) return;
+  isHolding = true;
+  const target = findBestAnchor();
+  if (target) {
+    activeAnchor = target;
+    ropeLength = Math.hypot(player.x - target.x, player.y - target.y);
+    spawnParticles(target.x, target.y, '#38bdf8', 8);
+  }
+}
+
+function onUp() {
+  isHolding = false;
+  if (activeAnchor) {
+    // 離した瞬間に少しだけ上方向＆進行方向ブーストをかけると気持ちいい
+    player.vy -= 1.8;
+    player.vx += 0.6;
+    spawnParticles(player.x, player.y, '#facc15', 6);
+    activeAnchor = null;
+  }
+}
+
+window.addEventListener('pointerdown', onDown);
+window.addEventListener('pointerup', onUp);
+window.addEventListener('pointercancel', onUp);
+
+startBtn.addEventListener('click', () => {
+  initGame();
+  state = 'play';
+  msgEl.style.display = 'none';
+});
+
+function update() {
+  if (state !== 'play') return;
+
+  // トレイル記録
+  player.trail.push({ x: player.x, y: player.y });
+  if (player.trail.length > 14) player.trail.shift();
+
+  // 重力
+  player.vy += GRAVITY;
+
+  if (activeAnchor) {
+    const dx = player.x - activeAnchor.x;
+    const dy = player.y - activeAnchor.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 0) {
+      // 振り子の接線方向へ少し加速（失速防止）
+      const tx = -dy / dist;
+      const ty = dx / dist;
+      if (tx > 0) {
+        player.vx += tx * dist * SWING_ACCEL * 60;
+        player.vy += ty * dist * SWING_ACCEL * 60;
+      }
+
+      // 位置更新
+      player.x += player.vx;
+      player.y += player.vy;
+
+      // ロープ長で拘束（円運動の補正）
+      const ndx = player.x - activeAnchor.x;
+      const ndy = player.y - activeAnchor.y;
+      const ndist = Math.hypot(ndx, ndy);
+      if (ndist > ropeLength) {
+        const nx = ndx / ndist;
+        const ny = ndy / ndist;
+        player.x = activeAnchor.x + nx * ropeLength;
+        player.y = activeAnchor.y + ny * ropeLength;
+
+        // 法線方向の速度成分を打ち消す
+        const radialVel = player.vx * nx + player.vy * ny;
+        if (radialVel > 0) {
+          player.vx -= radialVel * nx;
+          player.vy -= radialVel * ny;
+        }
+      }
+    }
+  } else {
+    player.vx *= AIR_DRAG;
+    player.x += player.vx;
+    player.y += player.vy;
+  }
+
+  // カメラ追従
+  cameraX = player.x - W * 0.28;
+  generateAnchors();
+
+  // スコア更新
+  const distMeters = Math.max(0, Math.floor((player.x - startX) / 25));
+  scoreEl.textContent = `${distMeters} m`;
+
+  // パーティクル更新
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life -= 0.04;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // 落下判定
+  if (player.y - player.r > H + 40) {
+    state = 'gameover';
+    if (distMeters > bestScore) {
+      bestScore = distMeters;
+      localStorage.setItem('wire_best', bestScore);
+      bestEl.textContent = `BEST: ${bestScore} m`;
+    }
+    msgEl.innerHTML = `
+      <h1>GAME OVER</h1>
+      <p>記録: <strong>${distMeters} m</strong><br>ベスト: ${bestScore} m</p>
+      <button id="retryBtn">RETRY</button>
+    `;
+    msgEl.style.display = 'flex';
+    document.getElementById('retryBtn').addEventListener('click', () => {
+      initGame();
+      state = 'play';
+      msgEl.style.display = 'none';
+    });
+  }
+}
+
+function draw() {
+  // 背景
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, W, H);
+
+  // 背景グリッド（スピード感用）
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.lineWidth = 1;
+  const gridSize = 80;
+  const offsetX = -(cameraX % gridSize);
+  for (let x = offsetX; x < W; x += gridSize) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += gridSize) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  if (state === 'title') return;
+
+  ctx.save();
+  ctx.translate(-cameraX, 0);
+
+  // ターゲット候補のアンカーをハイライト
+  const candidate = !activeAnchor ? findBestAnchor() : null;
+
+  // アンカー描画
+  for (const a of anchors) {
+    const isTarget = (a === candidate || a === activeAnchor);
+    if (isTarget) {
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.r + 10, 0, Math.PI * 2);
+      ctx.strokeStyle = a === activeAnchor ? 'rgba(56, 189, 248, 0.6)' : 'rgba(250, 204, 21, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+    ctx.fillStyle = a === activeAnchor ? '#38bdf8' : (a === candidate ? '#facc15' : '#64748b');
+    ctx.fill();
+  }
+
+  // ワイヤー描画
+  if (activeAnchor) {
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y);
+    ctx.lineTo(activeAnchor.x, activeAnchor.y);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // プレイヤーのトレイル
+  for (let i = 0; i < player.trail.length; i++) {
+    const t = player.trail[i];
+    const ratio = (i + 1) / player.trail.length;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, player.r * ratio * 0.8, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(56, 189, 248, ${ratio * 0.25})`;
+    ctx.fill();
+  }
+
+  // プレイヤー本体
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#38bdf8';
+  ctx.stroke();
+
+  // パーティクル
+  for (const p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
