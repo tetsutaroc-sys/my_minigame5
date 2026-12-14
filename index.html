@@ -3,26 +3,26 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Wire Swing Action</title>
+<title>Wire Swing Action - Extreme</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
-  body { background: #111827; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; touch-action: none; }
+  body { background: #0f172a; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; touch-action: none; }
   canvas { display: block; width: 100vw; height: 100vh; }
   #ui {
     position: fixed; top: 20px; left: 20px; color: #fff; pointer-events: none;
-    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+    text-shadow: 0 2px 4px rgba(0,0,0,0.6); z-index: 5;
   }
   #score { font-size: 32px; font-weight: 800; }
-  #best { font-size: 14px; color: #9ca3af; }
+  #best { font-size: 14px; color: #94a3b8; }
   #msg {
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; color: #fff;
-    background: rgba(17, 24, 39, 0.7); text-align: center; padding: 20px;
+    background: rgba(15, 23, 42, 0.78); text-align: center; padding: 20px; z-index: 10;
   }
   #msg h1 { font-size: 36px; margin-bottom: 12px; letter-spacing: 1px; }
-  #msg p { font-size: 16px; color: #d1d5db; margin-bottom: 24px; line-height: 1.6; }
+  #msg p { font-size: 15px; color: #cbd5e1; margin-bottom: 24px; line-height: 1.7; }
   #msg button {
-    padding: 14px 36px; font-size: 18px; font-weight: bold; color: #111827;
+    padding: 14px 36px; font-size: 18px; font-weight: bold; color: #0f172a;
     background: #38bdf8; border: none; border-radius: 999px; cursor: pointer;
     box-shadow: 0 4px 14px rgba(56, 189, 248, 0.4);
   }
@@ -36,7 +36,11 @@
 </div>
 <div id="msg">
   <h1>WIRE SWING</h1>
-  <p>画面を<strong>長押し</strong>でワイヤー発射<br><strong>離す</strong>とジャンプ！<br>落ちないように遠くまで飛ぼう</p>
+  <p>
+    画面を<strong>長押し</strong>でワイヤー発射・<strong>離す</strong>とジャンプ！<br>
+    🟢 <strong>ブーストリング</strong>で急加速<br>
+    🔥 <strong>溶岩</strong>と⚡ <strong>レーザー</strong>を避けて進め！
+  </p>
   <button id="startBtn">START</button>
 </div>
 <canvas id="game"></canvas>
@@ -58,60 +62,106 @@ window.addEventListener('resize', resize);
 resize();
 
 // ゲーム状態
-let state = 'title'; // title, play, gameover
-let bestScore = Number(localStorage.getItem('wire_best') || 0);
+let state = 'title';
+let bestScore = Number(localStorage.getItem('wire_best_v2') || 0);
 bestEl.textContent = `BEST: ${bestScore} m`;
 
-// 物理パラメータ
+// 物理・環境パラメータ
 const GRAVITY = 0.42;
-const SWING_ACCEL = 0.00085; // 振り子中の接線加速
+const SWING_ACCEL = 0.00088;
 const AIR_DRAG = 0.996;
-const MAX_WIRE_DIST = 340;
+const MAX_WIRE_DIST = 350;
+const LAVA_HEIGHT = 48;
 
-let player, anchors, particles, cameraX, startX, isHolding, activeAnchor, ropeLength;
+let player, anchors, rings, lasers, particles, floatingTexts;
+let cameraX, startX, isHolding, activeAnchor, ropeLength, frameCount, shakeTimer;
 
 function initGame() {
   startX = 120;
   player = {
     x: startX,
-    y: H * 0.45,
+    y: H * 0.42,
     vx: 6.5,
     vy: -4,
     r: 12,
-    trail: []
+    trail: [],
+    boostTimer: 0
   };
   cameraX = 0;
   isHolding = false;
   activeAnchor = null;
-  particles = [];
-  anchors = [];
+  frameCount = 0;
+  shakeTimer = 0;
 
-  // 初期アンカー配置
+  anchors = [];
+  rings = [];
+  lasers = [];
+  particles = [];
+  floatingTexts = [];
+
+  // 初期アンカー＆ギミック配置
   let ax = 260;
   for (let i = 0; i < 15; i++) {
-    anchors.push({
-      x: ax,
-      y: H * (0.15 + Math.random() * 0.25),
-      r: 8
-    });
-    ax += 190 + Math.random() * 110;
+    spawnSegment(ax, i);
+    ax += 200 + Math.random() * 110;
   }
 }
 
-function generateAnchors() {
-  const last = anchors[anchors.length - 1];
-  while (last && anchors[anchors.length - 1].x < cameraX + W + 400) {
-    const prev = anchors[anchors.length - 1];
-    anchors.push({
-      x: prev.x + 190 + Math.random() * 120,
-      y: H * (0.14 + Math.random() * 0.28),
-      r: 8
+function spawnSegment(ax, index) {
+  const ay = H * (0.14 + Math.random() * 0.26);
+  anchors.push({ x: ax, y: ay, r: 8 });
+
+  // ブーストリング配置（一定確率でアンカーの下〜斜め前方に配置）
+  if (index > 1 && Math.random() < 0.35) {
+    rings.push({
+      x: ax + 95,
+      y: ay + 110 + Math.random() * 90,
+      r: 26,
+      used: false,
+      pulse: Math.random() * Math.PI * 2
     });
   }
-  // 画面外の古いアンカーを削除
-  if (anchors.length > 0 && anchors[0].x < cameraX - 200) {
-    anchors.shift();
+
+  // レーザー障害物配置（少し進んだら登場）
+  if (index > 4 && Math.random() < 0.32) {
+    const isHorizontal = Math.random() < 0.45;
+    if (isHorizontal) {
+      // 横向きレーザー（高さ中段〜下段）
+      const ly = H * (0.48 + Math.random() * 0.25);
+      lasers.push({
+        type: 'horizontal',
+        x1: ax + 40,
+        y1: ly,
+        x2: ax + 210,
+        y2: ly,
+        cycleOffset: Math.floor(Math.random() * 180)
+      });
+    } else {
+      // 縦向きレーザーゲート
+      const lx = ax + 115;
+      lasers.push({
+        type: 'vertical',
+        x1: lx,
+        y1: H * 0.32,
+        x2: lx,
+        y2: H - LAVA_HEIGHT,
+        cycleOffset: Math.floor(Math.random() * 180)
+      });
+    }
   }
+}
+
+let segmentCount = 15;
+function generateWorld() {
+  while (anchors.length > 0 && anchors[anchors.length - 1].x < cameraX + W + 450) {
+    const prev = anchors[anchors.length - 1];
+    const nextX = prev.x + 200 + Math.random() * 120;
+    spawnSegment(nextX, segmentCount++);
+  }
+  // 画面外の古いオブジェクトを削除
+  if (anchors.length > 0 && anchors[0].x < cameraX - 250) anchors.shift();
+  if (rings.length > 0 && rings[0].x < cameraX - 250) rings.shift();
+  if (lasers.length > 0 && lasers[0].x2 < cameraX - 250) lasers.shift();
 }
 
 function findBestAnchor() {
@@ -121,7 +171,6 @@ function findBestAnchor() {
     const dx = a.x - player.x;
     const dy = a.y - player.y;
     const dist = Math.hypot(dx, dy);
-    // プレイヤーより少し前方〜真上付近で、射程内のアンカーを優先
     if (dx > -40 && dist <= MAX_WIRE_DIST) {
       const score = dist - dx * 0.4;
       if (score < minScore) {
@@ -133,10 +182,10 @@ function findBestAnchor() {
   return best;
 }
 
-function spawnParticles(x, y, color, count = 10) {
+function spawnParticles(x, y, color, count = 10, speedScale = 1) {
   for (let i = 0; i < count; i++) {
     const angle = Math.random() * Math.PI * 2;
-    const speed = 1 + Math.random() * 4;
+    const speed = (1 + Math.random() * 4) * speedScale;
     particles.push({
       x, y,
       vx: Math.cos(angle) * speed,
@@ -147,10 +196,32 @@ function spawnParticles(x, y, color, count = 10) {
   }
 }
 
+function spawnFloatingText(x, y, text, color) {
+  floatingTexts.push({ x, y, text, color, life: 1 });
+}
+
+// 線分と円の当たり判定（レーザー用）
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const l2 = (x2 - x1) ** 2 + (y2 - y1) ** 2;
+  if (l2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * (x2 - x1) + (py - y1) * (y2 - y1)) / l2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * (x2 - x1)), py - (y1 + t * (y2 - y1)));
+}
+
+// レーザーの現在状態（'off' | 'warn' | 'on'）
+function getLaserState(laser) {
+  const period = 180; // 3秒周期 (60fps想定)
+  const t = (frameCount + laser.cycleOffset) % period;
+  if (t < 75) return 'off';
+  if (t < 115) return 'warn';
+  return 'on';
+}
+
 // 入力処理
 function onDown(e) {
   if (state !== 'play') return;
-  if (e.target === startBtn) return;
+  if (e.target.tagName === 'BUTTON') return;
   isHolding = true;
   const target = findBestAnchor();
   if (target) {
@@ -163,7 +234,6 @@ function onDown(e) {
 function onUp() {
   isHolding = false;
   if (activeAnchor) {
-    // 離した瞬間に少しだけ上方向＆進行方向ブーストをかけると気持ちいい
     player.vy -= 1.8;
     player.vx += 0.6;
     spawnParticles(player.x, player.y, '#facc15', 6);
@@ -176,17 +246,46 @@ window.addEventListener('pointerup', onUp);
 window.addEventListener('pointercancel', onUp);
 
 startBtn.addEventListener('click', () => {
+  segmentCount = 15;
   initGame();
   state = 'play';
   msgEl.style.display = 'none';
 });
 
+function triggerGameOver(reason, distMeters) {
+  state = 'gameover';
+  shakeTimer = 15;
+  spawnParticles(player.x, player.y, '#ef4444', 25, 1.5);
+
+  if (distMeters > bestScore) {
+    bestScore = distMeters;
+    localStorage.setItem('wire_best_v2', bestScore);
+    bestEl.textContent = `BEST: ${bestScore} m`;
+  }
+  msgEl.innerHTML = `
+    <h1>GAME OVER</h1>
+    <p>${reason}<br>記録: <strong>${distMeters} m</strong>（ベスト: ${bestScore} m）</p>
+    <button id="retryBtn">RETRY</button>
+  `;
+  msgEl.style.display = 'flex';
+  document.getElementById('retryBtn').addEventListener('click', () => {
+    segmentCount = 15;
+    initGame();
+    state = 'play';
+    msgEl.style.display = 'none';
+  });
+}
+
 function update() {
+  if (shakeTimer > 0) shakeTimer--;
   if (state !== 'play') return;
 
+  frameCount++;
+  if (player.boostTimer > 0) player.boostTimer--;
+
   // トレイル記録
-  player.trail.push({ x: player.x, y: player.y });
-  if (player.trail.length > 14) player.trail.shift();
+  player.trail.push({ x: player.x, y: player.y, boost: player.boostTimer > 0 });
+  if (player.trail.length > 16) player.trail.shift();
 
   // 重力
   player.vy += GRAVITY;
@@ -197,7 +296,6 @@ function update() {
     const dist = Math.hypot(dx, dy);
 
     if (dist > 0) {
-      // 振り子の接線方向へ少し加速（失速防止）
       const tx = -dy / dist;
       const ty = dx / dist;
       if (tx > 0) {
@@ -205,11 +303,9 @@ function update() {
         player.vy += ty * dist * SWING_ACCEL * 60;
       }
 
-      // 位置更新
       player.x += player.vx;
       player.y += player.vy;
 
-      // ロープ長で拘束（円運動の補正）
       const ndx = player.x - activeAnchor.x;
       const ndy = player.y - activeAnchor.y;
       const ndist = Math.hypot(ndx, ndy);
@@ -219,7 +315,6 @@ function update() {
         player.x = activeAnchor.x + nx * ropeLength;
         player.y = activeAnchor.y + ny * ropeLength;
 
-        // 法線方向の速度成分を打ち消す
         const radialVel = player.vx * nx + player.vy * ny;
         if (radialVel > 0) {
           player.vx -= radialVel * nx;
@@ -233,15 +328,39 @@ function update() {
     player.y += player.vy;
   }
 
-  // カメラ追従
+  // 天井バウンド（画面上端飛び出し防止）
+  if (player.y - player.r < 0) {
+    player.y = player.r;
+    if (player.vy < 0) player.vy *= -0.4;
+  }
+
+  // ブーストリング判定
+  for (const r of rings) {
+    r.pulse += 0.08;
+    if (!r.used) {
+      const d = Math.hypot(player.x - r.x, player.y - r.y);
+      if (d < player.r + r.r) {
+        r.used = true;
+        activeAnchor = null; // ワイヤーを自動解除して飛び出す
+        player.vx = Math.max(player.vx + 6.5, 13.5);
+        player.vy = -7.5;
+        player.boostTimer = 35;
+        shakeTimer = 6;
+        spawnParticles(r.x, r.y, '#4ade80', 18, 1.4);
+        spawnFloatingText(r.x, r.y - 20, 'BOOST!!', '#4ade80');
+      }
+    }
+  }
+
+  // カメラ追従 & ワールド生成
   cameraX = player.x - W * 0.28;
-  generateAnchors();
+  generateWorld();
 
   // スコア更新
   const distMeters = Math.max(0, Math.floor((player.x - startX) / 25));
   scoreEl.textContent = `${distMeters} m`;
 
-  // パーティクル更新
+  // パーティクル & フローティングテキスト更新
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.x += p.vx;
@@ -249,35 +368,61 @@ function update() {
     p.life -= 0.04;
     if (p.life <= 0) particles.splice(i, 1);
   }
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    const ft = floatingTexts[i];
+    ft.y -= 1.2;
+    ft.life -= 0.025;
+    if (ft.life <= 0) floatingTexts.splice(i, 1);
+  }
 
-  // 落下判定
-  if (player.y - player.r > H + 40) {
-    state = 'gameover';
-    if (distMeters > bestScore) {
-      bestScore = distMeters;
-      localStorage.setItem('wire_best', bestScore);
-      bestEl.textContent = `BEST: ${bestScore} m`;
+  // レーザー当たり判定
+  for (const l of lasers) {
+    if (getLaserState(l) === 'on') {
+      const dist = distToSegment(player.x, player.y, l.x1, l.y1, l.x2, l.y2);
+      if (dist < player.r + 5) {
+        triggerGameOver('⚡ レーザーに触れてしまった！', distMeters);
+        return;
+      }
     }
-    msgEl.innerHTML = `
-      <h1>GAME OVER</h1>
-      <p>記録: <strong>${distMeters} m</strong><br>ベスト: ${bestScore} m</p>
-      <button id="retryBtn">RETRY</button>
-    `;
-    msgEl.style.display = 'flex';
-    document.getElementById('retryBtn').addEventListener('click', () => {
-      initGame();
-      state = 'play';
-      msgEl.style.display = 'none';
-    });
+  }
+
+  // 溶岩当たり判定
+  if (player.y + player.r >= H - LAVA_HEIGHT) {
+    triggerGameOver('🔥 溶岩に落ちてしまった！', distMeters);
+    return;
   }
 }
 
+function drawLava() {
+  const lavaTop = H - LAVA_HEIGHT;
+  // 溶岩のグラデーション本体
+  const grad = ctx.createLinearGradient(0, lavaTop - 15, 0, H);
+  grad.addColorStop(0, 'rgba(239, 68, 68, 0)');
+  grad.addColorStop(0.25, '#ea580c');
+  grad.addColorStop(0.5, '#dc2626');
+  grad.addColorStop(1, '#7f1d1d');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, lavaTop - 15, W, LAVA_HEIGHT + 15);
+
+  // 波打つ表面ライン
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  for (let sx = 0; sx <= W; sx += 20) {
+    const worldX = sx + cameraX;
+    const waveY = lavaTop + Math.sin(worldX * 0.03 + frameCount * 0.1) * 4;
+    ctx.lineTo(sx, waveY);
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(251, 146, 60, 0.35)';
+  ctx.fill();
+}
+
 function draw() {
-  // 背景
-  ctx.fillStyle = '#111827';
+  ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, W, H);
 
-  // 背景グリッド（スピード感用）
+  // 背景グリッド
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
   ctx.lineWidth = 1;
   const gridSize = 80;
@@ -289,21 +434,90 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
   }
 
-  if (state === 'title') return;
+  if (state === 'title') {
+    drawLava();
+    return;
+  }
 
   ctx.save();
+  // 画面シェイク
+  if (shakeTimer > 0) {
+    const sx = (Math.random() - 0.5) * shakeTimer * 1.2;
+    const sy = (Math.random() - 0.5) * shakeTimer * 1.2;
+    ctx.translate(sx, sy);
+  }
   ctx.translate(-cameraX, 0);
 
-  // ターゲット候補のアンカーをハイライト
-  const candidate = !activeAnchor ? findBestAnchor() : null;
+  // ブーストリング描画
+  for (const r of rings) {
+    const scale = 1 + Math.sin(r.pulse) * 0.08;
+    ctx.save();
+    ctx.translate(r.x, r.y);
+    ctx.scale(scale, scale);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r.r, 0, Math.PI * 2);
+    ctx.strokeStyle = r.used ? 'rgba(74, 222, 128, 0.25)' : '#4ade80';
+    ctx.lineWidth = r.used ? 2 : 5;
+    ctx.stroke();
+
+    if (!r.used) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r.r - 7, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(187, 247, 208, 0.6)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // レーザー描画
+  for (const l of lasers) {
+    const lState = getLaserState(l);
+    // 両端のエミッター（発射装置）
+    ctx.fillStyle = '#475569';
+    ctx.beginPath(); ctx.arc(l.x1, l.y1, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(l.x2, l.y2, 7, 0, Math.PI * 2); ctx.fill();
+
+    if (lState === 'warn') {
+      // 予告点線
+      ctx.save();
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    } else if (lState === 'on') {
+      // 外側の赤いグロー
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.45)';
+      ctx.lineWidth = 14;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // 中心の白い高エネルギー線
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.strokeStyle = '#fef2f2';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
 
   // アンカー描画
+  const candidate = !activeAnchor ? findBestAnchor() : null;
   for (const a of anchors) {
     const isTarget = (a === candidate || a === activeAnchor);
     if (isTarget) {
       ctx.beginPath();
       ctx.arc(a.x, a.y, a.r + 10, 0, Math.PI * 2);
-      ctx.strokeStyle = a === activeAnchor ? 'rgba(56, 189, 248, 0.6)' : 'rgba(250, 204, 21, 0.35)';
+      ctx.strokeStyle = a === activeAnchor ? 'rgba(56, 189, 248, 0.6)' : 'rgba(250, 204, 21, 0.4)';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
@@ -323,36 +537,53 @@ function draw() {
     ctx.stroke();
   }
 
-  // プレイヤーのトレイル
+  // トレイル
   for (let i = 0; i < player.trail.length; i++) {
     const t = player.trail[i];
     const ratio = (i + 1) / player.trail.length;
     ctx.beginPath();
-    ctx.arc(t.x, t.y, player.r * ratio * 0.8, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(56, 189, 248, ${ratio * 0.25})`;
+    ctx.arc(t.x, t.y, player.r * ratio * 0.85, 0, Math.PI * 2);
+    ctx.fillStyle = t.boost
+      ? `rgba(74, 222, 128, ${ratio * 0.4})`
+      : `rgba(56, 189, 248, ${ratio * 0.25})`;
     ctx.fill();
   }
 
   // プレイヤー本体
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#38bdf8';
-  ctx.stroke();
+  if (state === 'play') {
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+    ctx.fillStyle = player.boostTimer > 0 ? '#bbf7d0' : '#f8fafc';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = player.boostTimer > 0 ? '#4ade80' : '#38bdf8';
+    ctx.stroke();
+  }
 
   // パーティクル
   for (const p of particles) {
     ctx.globalAlpha = p.life;
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
 
+  // フローティングテキスト
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  for (const ft of floatingTexts) {
+    ctx.globalAlpha = ft.life;
+    ctx.fillStyle = ft.color;
+    ctx.fillText(ft.text, ft.x, ft.y);
+  }
+  ctx.globalAlpha = 1;
+
   ctx.restore();
+
+  // 手前に溶岩を描画
+  drawLava();
 }
 
 function loop() {
